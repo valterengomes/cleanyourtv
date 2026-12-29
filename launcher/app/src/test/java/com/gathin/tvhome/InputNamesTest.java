@@ -36,4 +36,13 @@ public class InputNamesTest {
         assertEquals("R&D", InputNames.tidy("R&D"));
         assertEquals("A&CO", InputNames.tidy("A&CO"));
     }
+
+    @Test
+    public void aNamelessDeviceHasNoName() {
+        assertNull(InputNames.device("ExternalTvInput", "ExternalTvInput"));
+        assertNull(InputNames.device(" ", "ExternalTvInput"));
+        assertNull(InputNames.device(null, "ExternalTvInput"));
+        assertEquals("PlayStation 5", InputNames.device("PlayStation 5", "ExternalTvInput").toString());
+        assertEquals("PlayStation 5", InputNames.device("PlayStation 5", null).toString());
+    }
 }

@@ -203,6 +203,7 @@
                         android:textSize="84sp"
                         android:fontFamily="@string/font_light"
                         android:letterSpacing="-0.03"
+                        android:fontFeatureSettings="tnum"
                         android:includeFontPadding="false" />
 
                     <!-- Raised level with the digits' top, and no margin in 24-hour time (MainActivity.tightenClock). -->

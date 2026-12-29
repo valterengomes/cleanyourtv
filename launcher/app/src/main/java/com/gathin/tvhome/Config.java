@@ -429,6 +429,17 @@ final class Config {
         return primary.isDirectory() ? primary : fallback.get();
     }
 
+    /**
+     * False while a pushed theme is known (its private copy exists) but its folder cannot be read yet: at boot some
+     * TVs start Home before shared storage is up, and the wallpapers only live in that folder.
+     */
+    static boolean themeFolderReady(Context ctx) {
+        if (!new File(ctx.getFilesDir(), FILE_NAME).isFile()) return true;
+        File dir = dir(ctx);
+        return dir != null && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())
+                && new File(dir, FILE_NAME).isFile();
+    }
+
     static Config load(Context ctx) {
         Resources res = ctx.getResources();
         List<String> dock = new ArrayList<>(Arrays.asList(res.getStringArray(R.array.dock_apps)));

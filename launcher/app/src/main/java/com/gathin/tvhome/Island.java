@@ -737,7 +737,7 @@ final class Island {
         static Net read(Context context) {
             Net net = new Net();
             try {
-                ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
+                ConnectivityManager cm = context.getApplicationContext().getSystemService(ConnectivityManager.class);
                 // All networks, not just the active one: with a VPN up the active network is the VPN itself.
                 for (Network n : cm != null ? cm.getAllNetworks() : new Network[0]) {
                     NetworkCapabilities caps = cm.getNetworkCapabilities(n);
