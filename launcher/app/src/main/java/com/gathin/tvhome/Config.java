@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * The launcher's settings: the values in res/values/config.xml, with an optional overlay read from
@@ -415,7 +416,28 @@ final class Config {
 
     /** The folder the theme tools push into; null when external storage is unavailable. */
     static File dir(Context ctx) {
-        return ctx.getExternalFilesDir(null);
+        return dir(new File(Environment.getExternalStorageDirectory(), "Android/data/" + ctx.getPackageName() + "/files"),
+                () -> ctx.getExternalFilesDir(null));
+    }
+
+    /**
+     * The primary folder once it exists, else the framework's answer. getExternalFilesDir() also creates the folder
+     * on every mounted volume, and a read-only NTFS USB drive stalled that for about 48 s at every cold start (TCL
+     * G10, #4868); it still runs on the first start after an install, and while storage is not mounted yet.
+     */
+    static File dir(File primary, Supplier<File> fallback) {
+        return primary.isDirectory() ? primary : fallback.get();
+    }
+
+    /**
+     * False while a pushed theme is known (its private copy exists) but its folder cannot be read yet: at boot some
+     * TVs start Home before shared storage is up, and the wallpapers only live in that folder.
+     */
+    static boolean themeFolderReady(Context ctx) {
+        if (!new File(ctx.getFilesDir(), FILE_NAME).isFile()) return true;
+        File dir = dir(ctx);
+        return dir != null && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())
+                && new File(dir, FILE_NAME).isFile();
     }
 
     static Config load(Context ctx) {

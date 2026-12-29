@@ -162,7 +162,10 @@ final class ClockScene {
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(file.getPath(), options);
-            int width = options.outWidth, height = options.outHeight;
+            int degrees = WallpaperOrientation.degrees(file);
+            boolean sideways = WallpaperOrientation.sideways(degrees);
+            int width = sideways ? options.outHeight : options.outWidth;
+            int height = sideways ? options.outWidth : options.outHeight;
             if (width <= 0 || height <= 0) return null;
             int sample = WallpaperSize.sampleSize(width, height, screenW, screenH);
             if (!WallpaperSize.accepted(width / sample, height / sample)) return null;
@@ -175,7 +178,10 @@ final class ClockScene {
                 options.inTargetDensity = scale[1];
             }
             options.inPreferredConfig = Bitmap.Config.RGB_565;
-            return BitmapFactory.decodeFile(file.getPath(), options);
+            // sRGB at decode time, as WallpaperPlayer: a colour-profiled photo would be converted every frame.
+            options.inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
+            // Turned upright by the photo's EXIF orientation, which BitmapFactory ignores (WallpaperOrientation).
+            return WallpaperOrientation.apply(BitmapFactory.decodeFile(file.getPath(), options), degrees);
         } catch (Exception | OutOfMemoryError failure) {
             return null;
         }

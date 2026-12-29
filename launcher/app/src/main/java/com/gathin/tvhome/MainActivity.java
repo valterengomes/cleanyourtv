@@ -113,7 +113,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * 2025-01-01. TVs without a clock battery boot at the epoch (08:00 in China) and keep it until network
      * time arrives; the clock, date and greeting stay hidden before then.
      */
-    private static final long TIME_VALID_AFTER_MS = 1_735_689_600_000L;
+    static final long TIME_VALID_AFTER_MS = 1_735_689_600_000L;
     private String liveTvPkg;
     private boolean homeIgnoreChannelKeys;
     /** Launcher settings' change count this Home was built with (see onResume). */
@@ -370,6 +370,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private RecyclerView.OnScrollListener pendingFocusScroll;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private int themeFolderTries;
+    /** Polls every 2 s, for at most 3 minutes, until the theme folder can be read (see Config.themeFolderReady). */
+    private final Runnable themeFolderCheck = new Runnable() {
+        @Override
+        public void run() {
+            if (Config.themeFolderReady(MainActivity.this)) recreate();
+            else if (++themeFolderTries < 90) handler.postDelayed(this, 2000);
+        }
+    };
     /** Refreshes the network pill when the connection changes: at boot Wi-Fi often connects after Home is shown. */
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
         @Override
@@ -468,6 +477,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         density = getResources().getDisplayMetrics().density;
         // config.xml, overlaid by config.json from a pushed theme (see Config and tools/theme.sh).
         Config cfg = Config.load(this);
+        // Shared storage not up yet (early boot): wait for the theme folder, then rebuild with its wallpapers.
+        if (!Config.themeFolderReady(this)) handler.postDelayed(themeFolderCheck, 2000);
         clockFormat = cfg.clockFormat;
         ClockFormat.apply(getWindow().getDecorView(), clockFormat);
         appLibrarySelection = cfg.appLibrarySelection;
@@ -941,10 +952,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
 
         // Hide the glass when focus leaves the tiles.
-        getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener((oldF, newF) -> {
-            boolean onTile = newF != null && newF.getId() == R.id.card;
-            if (!onTile) hideGlass();
-        });
+        // Taken off in onDestroy: recreate() keeps the window, and a listener left on it held every earlier Home.
+        getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener(glassFocusListener);
 
         packageFilter.addAction(Intent.ACTION_PACKAGE_ADDED);
         packageFilter.addAction(Intent.ACTION_PACKAGE_REMOVED);
@@ -959,7 +968,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             registerReceiver(packageReceiver, packageFilter);
         }
 
-        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        // From the application, not this activity: on Android 12 a ConnectivityManager keeps the context it was
+        // made with, so every recreate() left the previous Home and its bitmaps behind.
+        ConnectivityManager cm = getApplicationContext().getSystemService(ConnectivityManager.class);
         TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
         if (tim != null) tim.registerCallback(inputCallback, handler);
         if (cm != null) {
@@ -1323,6 +1334,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         handler.removeCallbacks(clockCheck);
         stopped = true;
         tileRefresh.onStop();
+        // With a key helper on, the process stays in the foreground: Android sends RUNNING_LOW once, often while
+        // Home is still in front (which keeps everything), and calls onTrimMemory again only when the level
+        // changes. Read the level now that Home is gone, so the tiles go even when the callback came too early.
+        android.app.ActivityManager.RunningAppProcessInfo state = new android.app.ActivityManager.RunningAppProcessInfo();
+        android.app.ActivityManager.getMyMemoryState(state);
+        if (MemoryTrimPolicy.shouldRelease(state.lastTrimLevel, started)) onTrimMemory(state.lastTrimLevel);
     }
 
     /**
@@ -1359,13 +1376,22 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
     }
 
+    /** Hides the glass when focus leaves the tiles (added in onCreate, removed in onDestroy). */
+    private final ViewTreeObserver.OnGlobalFocusChangeListener glassFocusListener = (oldF, newF) -> {
+        boolean onTile = newF != null && newF.getId() == R.id.card;
+        if (!onTile) hideGlass();
+    };
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        handler.removeCallbacks(themeFolderCheck);
+        ViewTreeObserver tree = getWindow().getDecorView().getViewTreeObserver();
+        if (tree.isAlive()) tree.removeOnGlobalFocusChangeListener(glassFocusListener);
         cancelHoldOk();
         unregisterReceiver(packageReceiver);
         wallpaperPlayer.close();
-        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        ConnectivityManager cm = getApplicationContext().getSystemService(ConnectivityManager.class);   // as registered
         TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
         if (tim != null) tim.unregisterCallback(inputCallback);
         if (cm != null) {
@@ -1693,9 +1719,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (movingKey != null) {
             return pos != RecyclerView.NO_POSITION && movingKey.equals(adapter.keyAt(pos)) ? 1f : 0.45f;
         }
-        if (dockEditSlot >= 0 && pos >= 0 && pos < COLUMNS && pos != dockEditSlot) return 0.45f;
-        if (reordering) return 0.45f;
-        return 1f;
+        return GridNavigation.idleAlpha(pos, COLUMNS, dockEditing, dockEditSlot, reordering);
     }
 
     /** Ends the mode and saves the order if it changed since the mode started. */
@@ -2374,6 +2398,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private HandlerThread statsThread;
     /** The current run's handler; a run whose handler is no longer this one stops (volatile: read off-thread). */
     private volatile Handler statsBg;
+    private final CpuDisplay cpuDisplay = new CpuDisplay();
+
+    static final class CpuDisplay {
+        private int last = -1;
+
+        int update(int sample) {
+            if (sample >= 0) last = sample;
+            return last;
+        }
+    }
 
     private void startStats() {
         if (statsThread != null) return;
@@ -2424,16 +2458,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     private String readStatsLine() {
-        int cpu = cpuPercent();
-        if (cpu < 0) {
-            try {
-                Thread.sleep(200);             // second sample, so the first line already has a CPU figure
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return "";
-            }
-            cpu = cpuPercent();
-        }
+        int cpu = cpuDisplay.update(cpuPercent());
+        // The first call after a resume needs another sample to compute a delta, so keep the last completed figure.
+        // On the first run there is no previous figure and cpu stays below zero.
+        // The 200 ms wait that used to force a second sample here landed in the system draw-burst,
+        // producing a falsely high figure (77–99 %) on an idle device (#4545). The first run leaves
+        // CPU out until a full STATS_MS window passes; a later resume shows the previous figure until then.
+        //
         // Android 8 and later hide /proc/stat from apps on many TVs: then the line leaves CPU out rather than
         // showing a dash that never fills in.
         StringBuilder line = new StringBuilder();
@@ -2464,29 +2495,37 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private int cpuFromProcStat() {
         String s = readFirstLine("/proc/stat");
         if (s == null || !s.startsWith("cpu")) return CPU_UNREADABLE;
+        long[] result = parseProcStatLine(s, cpuTotalPrev, cpuIdlePrev);
+        if (result == null) return CPU_UNREADABLE;
+        cpuTotalPrev = result[0];
+        cpuIdlePrev  = result[1];
+        return (int) result[2];
+    }
+
+    /**
+     * Pure parser for a /proc/stat "cpu ..." line. prev[0]=totalPrev, prev[1]=idlePrev (both -1 on
+     * first call). Returns {newTotal, newIdle, busyPercent} or null on parse error; busyPercent is
+     * -1 when only the first sample has been taken (delta not yet available). Package-visible for
+     * unit tests.
+     */
+    static long[] parseProcStatLine(String s, long totalPrev, long idlePrev) {
         String[] t = s.trim().split("\\s+");
-        if (t.length < 5) return CPU_UNREADABLE;
+        if (t.length < 5) return null;
         try {
             long user = Long.parseLong(t[1]), nice = Long.parseLong(t[2]), sys = Long.parseLong(t[3]);
             long idle = Long.parseLong(t[4]);
             long iowait = t.length > 5 ? Long.parseLong(t[5]) : 0;
-            long irq = t.length > 6 ? Long.parseLong(t[6]) : 0;
-            long soft = t.length > 7 ? Long.parseLong(t[7]) : 0;
-            long total = user + nice + sys + idle + iowait + irq + soft;
+            long irq    = t.length > 6 ? Long.parseLong(t[6]) : 0;
+            long soft   = t.length > 7 ? Long.parseLong(t[7]) : 0;
+            long total  = user + nice + sys + idle + iowait + irq + soft;
             long idleAll = idle + iowait;
-            if (cpuTotalPrev < 0) {
-                cpuTotalPrev = total;
-                cpuIdlePrev = idleAll;
-                return -1;
-            }
-            long dt = total - cpuTotalPrev, di = idleAll - cpuIdlePrev;
-            cpuTotalPrev = total;
-            cpuIdlePrev = idleAll;
-            if (dt <= 0) return -1;
+            if (totalPrev < 0) return new long[]{total, idleAll, -1};
+            long dt = total - totalPrev, di = idleAll - idlePrev;
+            if (dt <= 0) return new long[]{total, idleAll, -1};
             int busy = (int) Math.round((dt - di) * 100.0 / dt);
-            return Math.max(0, Math.min(100, busy));
+            return new long[]{total, idleAll, Math.max(0, Math.min(100, busy))};
         } catch (NumberFormatException e) {
-            return CPU_UNREADABLE;
+            return null;
         }
     }
 
@@ -2976,7 +3015,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         int flame = 0;
         boolean steady = false;
         try {
-            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            ConnectivityManager cm = getApplicationContext().getSystemService(ConnectivityManager.class);
             boolean wifi = false, ethernet = false;
             // All networks, not just the active one: with a VPN up the active network is the VPN itself.
             for (Network net : cm != null ? cm.getAllNetworks() : new Network[0]) {
@@ -3459,7 +3498,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     // active source, which wakes it.
                     for (TvInputInfo device : devices) {
                         CharSequence name = InputNames.tidy(device.loadCustomLabel(this));
-                        if (name == null || name.length() == 0) name = named ? custom : device.loadLabel(this);
+                        if (name == null || name.length() == 0) {
+                            name = named ? custom : InputNames.device(device.loadLabel(this),
+                                    device.getServiceInfo().loadLabel(getPackageManager()));
+                        }
                         final String deviceId = device.getId();
                         int state = hdmiStateBogus ? -1 : tim.getInputState(deviceId);
                         sink.add(R.drawable.ic_input, label, name == null || name.length() == 0 ? null : name.toString(),

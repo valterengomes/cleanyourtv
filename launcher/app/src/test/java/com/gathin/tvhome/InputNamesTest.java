@@ -10,6 +10,8 @@ public class InputNamesTest {
         assertEquals("🎮 Xbox", InputNames.tidy("Xbox&GAME_CONSOLE"));
         assertEquals("🎮 Switch", InputNames.tidy("Switch &GAME_CONSOLE"));
         assertEquals("💻 Ordinateur", InputNames.tidy("Ordinateur&COMPUTER"));
+        assertEquals("💻 Laptop", InputNames.tidy("Laptop&PC"));
+        assertEquals("💻 Work", InputNames.tidy("Work &PC"));
     }
 
     @Test public void anUnknownTypeLeavesTheNameAlone() {
@@ -18,6 +20,7 @@ public class InputNamesTest {
 
     @Test public void aTypeWithNoNameIsJustItsEmoji() {
         assertEquals("🎮", InputNames.tidy("&GAME_CONSOLE"));
+        assertEquals("💻", InputNames.tidy("&PC"));
     }
 
     @Test public void theTextNullAndBlanksAreNoName() {
@@ -31,5 +34,15 @@ public class InputNamesTest {
         assertEquals("Tom & Jerry", InputNames.tidy("Tom & Jerry"));
         assertEquals("AT&T", InputNames.tidy("AT&T"));
         assertEquals("R&D", InputNames.tidy("R&D"));
+        assertEquals("A&CO", InputNames.tidy("A&CO"));
+    }
+
+    @Test
+    public void aNamelessDeviceHasNoName() {
+        assertNull(InputNames.device("ExternalTvInput", "ExternalTvInput"));
+        assertNull(InputNames.device(" ", "ExternalTvInput"));
+        assertNull(InputNames.device(null, "ExternalTvInput"));
+        assertEquals("PlayStation 5", InputNames.device("PlayStation 5", "ExternalTvInput").toString());
+        assertEquals("PlayStation 5", InputNames.device("PlayStation 5", null).toString());
     }
 }

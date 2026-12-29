@@ -116,9 +116,9 @@ final class WallpaperPlayer {
                 root.setBackground(null);
                 displayed = first.getName();
                 showCaption(false);
-                if (!displayed.equals(previous)) {
-                    preferences.edit().putString("image", displayed)
-                            .putLong("changed", System.currentTimeMillis()).apply();
+                long now = System.currentTimeMillis();
+                if (!displayed.equals(previous) && WallpaperRotation.clockSet(now)) {
+                    preferences.edit().putString("image", displayed).putLong("changed", now).apply();
                 }
                 return;
             }
@@ -167,6 +167,9 @@ final class WallpaperPlayer {
 
     void update() {
         if (!active || closed || loading || files.isEmpty()) return;
+        // Before network time arrives a TV without a clock battery reads 1970: changing now would flip the picture
+        // at boot and again once the clock is set. The picture from showFirst stays until the time is real.
+        if (!WallpaperRotation.clockSet(System.currentTimeMillis()) && !displayed.isEmpty()) return;
         String previous = preferences.getString("image", "");
         // A picture outside the time of day's group (the group changed) is replaced at once, not after the interval.
         List<File> playable = playable();
@@ -195,9 +198,9 @@ final class WallpaperPlayer {
                 show(bitmap);
                 displayed = next.getName();
                 showCaption(true);
-                if (!displayed.equals(previous) || changed == 0) {
-                    preferences.edit().putString("image", displayed)
-                            .putLong("changed", System.currentTimeMillis()).apply();
+                long now = System.currentTimeMillis();
+                if ((!displayed.equals(previous) || changed == 0) && WallpaperRotation.clockSet(now)) {
+                    preferences.edit().putString("image", displayed).putLong("changed", now).apply();
                 }
             });
         });
@@ -213,9 +216,14 @@ final class WallpaperPlayer {
         text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         text.setTextColor(0xD9FFFFFF);
         text.setShadowLayer(6 * dp, 0, dp, 0xCC000000);
+        // Room for the shadow (6 dp of blur, 1 dp down) inside the view: Home's root, and the layer a fade draws
+        // through, cut everything at the view's edges, which left a hard-edged dark box around the text. The
+        // margins below take the padding back, so the text stays where it was.
+        int pad = Math.round(8 * dp);
+        text.setPadding(pad, pad, pad, pad);
         text.setSingleLine(true);
         text.setEllipsize(TextUtils.TruncateAt.END);
-        text.setMaxWidth(Math.round(520 * dp));
+        text.setMaxWidth(Math.round(520 * dp) + 2 * pad);
         text.setFocusable(false);
         text.setAlpha(0f);
         try {
@@ -225,8 +233,8 @@ final class WallpaperPlayer {
         }
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
-        params.topMargin = Math.round(110 * dp);
-        params.setMarginEnd(Math.round(62 * dp));
+        params.topMargin = Math.round(110 * dp) - pad;
+        params.setMarginEnd(Math.round(62 * dp) - pad);
         root.addView(text, params);
         return text;
     }
@@ -274,7 +282,11 @@ final class WallpaperPlayer {
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(file.getPath(), options);
-            int width = options.outWidth, height = options.outHeight;
+            int degrees = WallpaperOrientation.degrees(file);
+            // A sideways-tagged photo is measured as it will stand once turned upright.
+            boolean sideways = WallpaperOrientation.sideways(degrees);
+            int width = sideways ? options.outHeight : options.outWidth;
+            int height = sideways ? options.outWidth : options.outHeight;
             if (width <= 0 || height <= 0) return null;
             int sample = WallpaperSize.sampleSize(width, height, this.width, this.height);
             if (!WallpaperSize.accepted(width / sample, height / sample)) return null;
@@ -287,9 +299,21 @@ final class WallpaperPlayer {
                 options.inTargetDensity = scale[1];
             }
             options.inPreferredConfig = bitmapConfig;
+            // Into sRGB once, here. A photo with an Adobe RGB or Display P3 profile otherwise keeps that colour space
+            // and the GPU converts the full-screen picture on every frame: ~90% late frames on a MiTV-MOOQ1 (Mali,
+            // Android 10) against 0% for the same picture without the profile.
+            options.inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
             options.inMutable = dimColor != 0;
             Bitmap decoded = BitmapFactory.decodeFile(file.getPath(), options);
             if (decoded == null) return null;
+            if (degrees != 0) {
+                decoded = WallpaperOrientation.apply(decoded, degrees);
+                if (dimColor != 0 && !decoded.isMutable()) {
+                    Bitmap mutable = decoded.copy(decoded.getConfig(), true);
+                    decoded.recycle();
+                    decoded = mutable;
+                }
+            }
             if (dimColor != 0) new Canvas(decoded).drawColor(dimColor);
             // One copy in GPU memory instead of a software bitmap plus its texture; the decode stays off the UI
             // thread for rotations, and Home's return no longer uploads 4-8 MB to the GPU.
